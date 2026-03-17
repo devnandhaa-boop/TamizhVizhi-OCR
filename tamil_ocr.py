@@ -1,95 +1,135 @@
-import pytesseract
-from PIL import Image, ImageFile, ImageOps
-import os
-import customtkinter as ctk
+import tkinter as tk
 from tkinter import filedialog, messagebox
-import sys
-import pyperclip
+import customtkinter as ctk
+from PIL import Image
+import pytesseract
+import os
+from pdf2image import convert_from_path
+from docx import Document
 
-ImageFile.LOAD_TRUNCATED_IMAGES = True
+# --- CONFIGURATION (Portable Paths) ---
+current_dir = os.path.dirname(os.path.abspath(__file__))
 
-# Tesseract Paths and Environment Setup
-tesseract_exe = r'C:\Program Files\Tesseract-OCR\tesseract.exe'
-tessdata_dir = r'C:\Program Files\Tesseract-OCR\tessdata'
+# Tesseract மற்றும் Poppler பாத்
+tesseract_in_folder = os.path.join(current_dir, 'tesseract', 'tesseract.exe')
+tesseract_in_root = os.path.join(current_dir, 'tesseract.exe')
 
-if not os.path.exists(tesseract_exe):
-    tesseract_exe = r'C:\Users\tamil\AppData\Local\Programs\Tesseract-OCR\tesseract.exe'
-    tessdata_dir = r'C:\Users\tamil\AppData\Local\Programs\Tesseract-OCR\tessdata'
+if os.path.exists(tesseract_in_folder):
+    pytesseract.pytesseract.tesseract_cmd = tesseract_in_folder
+else:
+    pytesseract.pytesseract.tesseract_cmd = tesseract_in_root
 
-pytesseract.pytesseract.tesseract_cmd = tesseract_exe
-os.environ['TESSDATA_PREFIX'] = tessdata_dir
+POPPLER_PATH = os.path.join(current_dir, 'poppler', 'Library', 'bin')
 
-ctk.set_appearance_mode("dark")
-ctk.set_default_color_theme("blue")
-
-class TamizhVizhiApp(ctk.CTk):
+class TamizhVizhiOCR(ctk.CTk):
     def __init__(self):
         super().__init__()
+
+        self.title("TamizhVizhi OCR v2.5")
+        self.geometry("1100x800")
+        ctk.set_appearance_mode("dark")
+
+        # --- ICON ADDED HERE ---
+        self.icon_path = os.path.join(current_dir, "logo.ico")
+        if os.path.exists(self.icon_path):
+            self.iconbitmap(self.icon_path)
+
+        self.file_path = ""
+        self.extracted_text = ""
+        self.setup_ui()
+
+    def setup_ui(self):
+        self.label_title = ctk.CTkLabel(self, text="TamizhVizhi OCR & Translator", font=("Arial", 28, "bold"))
+        self.label_title.pack(pady=20)
+
+        self.main_frame = ctk.CTkFrame(self)
+        self.main_frame.pack(fill="both", expand=True, padx=20, pady=10)
+
+        # Left: Preview
+        self.preview_frame = ctk.CTkFrame(self.main_frame, width=450)
+        self.preview_frame.pack(side="left", fill="both", expand=True, padx=10, pady=10)
+        self.preview_label = ctk.CTkLabel(self.preview_frame, text="Select Image or PDF")
+        self.preview_label.pack(expand=True)
+
+        # Right: Output
+        self.output_frame = ctk.CTkFrame(self.main_frame)
+        self.output_frame.pack(side="right", fill="both", expand=True, padx=10, pady=10)
         
-        self.title("TamizhVizhi - Modern OCR")
-        self.geometry("750x750")
+        self.lang_option = ctk.CTkOptionMenu(self.output_frame, values=["Tamil", "English", "Tamil + English"])
+        self.lang_option.pack(pady=10)
 
-        self.label = ctk.CTkLabel(self, text="TamizhVizhi OCR Scanner", font=("Arial", 28, "bold"))
-        self.label.pack(pady=20)
+        self.text_area = ctk.CTkTextbox(self.output_frame, font=("Arial", 16))
+        self.text_area.pack(fill="both", expand=True, padx=5, pady=5)
 
-        self.button_frame = ctk.CTkFrame(self, fg_color="transparent")
-        self.button_frame.pack(pady=10)
+        # Buttons
+        self.btn_frame = ctk.CTkFrame(self)
+        self.btn_frame.pack(fill="x", padx=20, pady=20)
 
-        self.btn = ctk.CTkButton(self.button_frame, text="Select Image", command=self.select_and_ocr, 
-                                 corner_radius=10, font=("Arial", 14, "bold"), width=160, height=40)
-        self.btn.grid(row=0, column=0, padx=15)
+        self.btn_upload = ctk.CTkButton(self.btn_frame, text="Upload File", command=self.upload_file, fg_color="#2c3e50")
+        self.btn_upload.pack(side="left", padx=10)
 
-        self.copy_btn = ctk.CTkButton(self.button_frame, text="Copy Text", command=self.copy_to_clipboard, 
-                                      corner_radius=10, font=("Arial", 14, "bold"), fg_color="#28a745", 
-                                      hover_color="#218838", width=160, height=40)
-        self.copy_btn.grid(row=0, column=1, padx=15)
+        self.btn_ocr = ctk.CTkButton(self.btn_frame, text="Start OCR", command=self.process_ocr, fg_color="#27ae60")
+        self.btn_ocr.pack(side="left", padx=10)
 
-        self.output_text = ctk.CTkTextbox(self, width=680, height=500, corner_radius=15, 
-                                          border_width=2, border_color="#3b8ed0", font=("Arial", 18))
-        self.output_text.pack(pady=20, padx=20)
+        self.btn_word = ctk.CTkButton(self.btn_frame, text="Save as Word", command=self.save_as_word, state="disabled", fg_color="#2980b9")
+        self.btn_word.pack(side="left", padx=10)
 
-    def select_and_ocr(self):
-        file_path = filedialog.askopenfilename(filetypes=[("Image files", "*.png *.jpg *.jpeg *.bmp")])
-        if file_path:
-            self.output_text.delete("1.0", ctk.END)
-            self.output_text.insert("1.0", "Processing... Please wait.")
-            self.update()
-            
-            try:
-                img = Image.open(file_path)
-                img = ImageOps.grayscale(img) 
-                img = ImageOps.autocontrast(img) 
-                
-                custom_config = r'--oem 3 --psm 3'
-                text = pytesseract.image_to_string(img, lang='tam', config=custom_config)
-                
-                self.output_text.delete("1.0", ctk.END)
-                
-                if text.strip():
-                    self.output_text.insert("1.0", text)
-                    try:
-                        with open("output.txt", "w", encoding="utf-8") as f:
-                            f.write(text)
-                    except:
-                        pass
-                else:
-                    self.output_text.insert("1.0", "No Tamil text detected.")
-                
-            except Exception as e:
-                self.output_text.delete("1.0", ctk.END)
-                self.output_text.insert(ctk.END, f"Error: {str(e)}")
+        self.btn_copy = ctk.CTkButton(self.btn_frame, text="Copy Text", command=self.copy_text)
+        self.btn_copy.pack(side="left", padx=10)
 
-    def copy_to_clipboard(self):
-        extracted_text = self.output_text.get("1.0", ctk.END).strip()
-        if extracted_text and "Processing..." not in extracted_text:
-            pyperclip.copy(extracted_text)
-            messagebox.showinfo("Success", "Text copied to clipboard!")
-        else:
-            messagebox.showwarning("Warning", "Nothing to copy!")
+    def upload_file(self):
+        self.file_path = filedialog.askopenfilename(filetypes=[("All Supported", "*.png *.jpg *.jpeg *.pdf"), ("PDF Files", "*.pdf"), ("Images", "*.png *.jpg *.jpeg")])
+        if self.file_path:
+            if self.file_path.lower().endswith('.pdf'):
+                self.preview_label.configure(image=None, text=f"PDF Selected:\n{os.path.basename(self.file_path)}")
+            else:
+                img = Image.open(self.file_path)
+                ctk_img = ctk.CTkImage(light_image=img, dark_image=img, size=(400, 500))
+                self.preview_label.configure(image=ctk_img, text="")
+            self.text_area.delete("1.0", tk.END)
+
+    def process_ocr(self):
+        if not self.file_path:
+            messagebox.showwarning("Warning", "Please select a file first!")
+            return
+
+        sel_lang = self.lang_option.get()
+        lang_code = 'tam' if sel_lang == "Tamil" else 'eng' if sel_lang == "English" else 'tam+eng'
+
+        self.text_area.delete("1.0", tk.END)
+        self.text_area.insert("1.0", f"Processing {sel_lang}... Please wait...")
+        self.update()
+
+        try:
+            if self.file_path.lower().endswith('.pdf'):
+                images = convert_from_path(self.file_path, poppler_path=POPPLER_PATH)
+                full_text = []
+                for i, image in enumerate(images):
+                    text = pytesseract.image_to_string(image, lang=lang_code)
+                    full_text.append(f"--- Page {i+1} ---\n{text}")
+                self.extracted_text = "\n\n".join(full_text)
+            else:
+                self.extracted_text = pytesseract.image_to_string(Image.open(self.file_path), lang=lang_code)
+
+            self.text_area.delete("1.0", tk.END)
+            self.text_area.insert("1.0", self.extracted_text)
+            self.btn_word.configure(state="normal")
+        except Exception as e:
+            messagebox.showerror("Error", str(e))
+
+    def save_as_word(self):
+        save_path = filedialog.asksaveasfilename(defaultextension=".docx")
+        if save_path:
+            doc = Document()
+            doc.add_paragraph(self.extracted_text)
+            doc.save(save_path)
+            messagebox.showinfo("Success", "Saved!")
+
+    def copy_text(self):
+        self.clipboard_clear()
+        self.clipboard_append(self.text_area.get("1.0", tk.END))
+        messagebox.showinfo("Success", "Copied!")
 
 if __name__ == "__main__":
-    try:
-        app = TamizhVizhiApp()
-        app.mainloop()
-    except Exception as e:
-        print(f"Error: {e}")
+    app = TamizhVizhiOCR()
+    app.mainloop()
